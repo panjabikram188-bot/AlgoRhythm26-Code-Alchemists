@@ -1,17 +1,21 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
+  AlertCircle,
   ArrowDown,
+  ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BarChart3,
   Check,
   CheckCircle2,
   Copy,
   Eye,
   Lightbulb,
+  LogIn,
   PenLine,
   Plus,
   Send,
@@ -20,7 +24,12 @@ import {
 } from "lucide-react";
 import { useQuizCraft } from "@/context/QuizCraftContext";
 import { SUBJECT_LIST, SUBJECT_STYLES } from "@/lib/subjects";
-import { DifficultyLevel, Quiz, QuizQuestion, SubjectCategory } from "@/lib/types";
+import {
+  DifficultyLevel,
+  Quiz,
+  QuizQuestion,
+  SubjectCategory,
+} from "@/lib/types";
 
 const OPTION_LETTERS = ["A", "B", "C", "D"];
 
@@ -37,19 +46,85 @@ function makeEmptyQuestion(seed = 1): QuizQuestion {
 export function CreateQuizStudio() {
   const searchParams = useSearchParams();
   const editQuizId = searchParams.get("edit");
-  const { quizzes, isReady } = useQuizCraft();
+  const { currentUser, isReady, fetchQuizForEdit, openAuthModal } =
+    useQuizCraft();
 
-  const existingQuiz = editQuizId
-    ? quizzes.find((q) => q.id === editQuizId)
-    : undefined;
+  const [existingQuiz, setExistingQuiz] = useState<Quiz | undefined>(undefined);
+  const [loadingEdit, setLoadingEdit] = useState(Boolean(editQuizId));
+  const [editError, setEditError] = useState<string | null>(null);
 
-  if (editQuizId && !isReady && !existingQuiz) {
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      if (!editQuizId) {
+        setExistingQuiz(undefined);
+        setLoadingEdit(false);
+        setEditError(null);
+        return;
+      }
+
+      setLoadingEdit(true);
+      setEditError(null);
+      const res = await fetchQuizForEdit(editQuizId);
+      if (!active) return;
+
+      if (!res.ok) {
+        setEditError(res.error);
+        setExistingQuiz(undefined);
+      } else {
+        setExistingQuiz(res.data);
+      }
+      setLoadingEdit(false);
+    }
+
+    if (isReady) {
+      void load();
+    }
+    return () => {
+      active = false;
+    };
+  }, [editQuizId, isReady, currentUser?.id, fetchQuizForEdit]);
+
+  if (!isReady || loadingEdit) {
     return (
       <div className="mx-auto max-w-4xl px-4 py-12">
         <div className="rounded-3xl p-8 text-center qc-card">
           <p className="text-sm font-medium text-slate-500">
-            Loading your quiz...
+            {editQuizId ? "Loading your quiz..." : "Opening Quiz Studio..."}
           </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (editQuizId && editError) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-14 text-center">
+        <div className="rounded-3xl p-8 qc-card">
+          <AlertCircle className="mx-auto h-10 w-10 text-rose-500" />
+          <h1 className="mt-3 text-xl font-bold text-slate-900">
+            Cannot Edit Quiz
+          </h1>
+          <p className="mt-1.5 text-sm text-slate-600">{editError}</p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            {!currentUser && (
+              <button
+                type="button"
+                onClick={() => openAuthModal("Sign in as the quiz creator to edit this quiz.")}
+                className="inline-flex items-center gap-2 rounded-full bg-[#2B59FF] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#2147D6] cursor-pointer"
+              >
+                <LogIn className="h-4 w-4" />
+                <span>Sign In</span>
+              </button>
+            )}
+            <Link
+              href="/dashboard"
+              className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Back to Dashboard</span>
+            </Link>
+          </div>
         </div>
       </div>
     );
@@ -90,6 +165,7 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
 
   const [previewMode, setPreviewMode] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [publishedQuiz, setPublishedQuiz] = useState<Quiz | null>(null);
   const [savedAsDraft, setSavedAsDraft] = useState(false);
 
@@ -194,10 +270,10 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
     return null;
   };
 
-  const handleSaveOrPublish = (status: "published" | "draft") => {
+  const handleSaveOrPublish = async (status: "published" | "draft") => {
     if (!currentUser) {
       openAuthModal(
-        "Sign in or create a quick account to publish your quiz under your name."
+        "Sign in or create a quick account to save or publish your quiz under your name."
       );
       return;
     }
@@ -216,6 +292,7 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
     }
 
     setErrorMsg(null);
+    setSaving(true);
     const cleanedQuestions: QuizQuestion[] = questions.map((q) => ({
       ...q,
       prompt: q.prompt.trim() || "Untitled question",
@@ -223,7 +300,7 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
       explanation: q.explanation?.trim() || undefined,
     }));
 
-    const result = saveQuiz(
+    const res = await saveQuiz(
       {
         title: title.trim(),
         description: description.trim() || "Community practice quiz.",
@@ -235,12 +312,17 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
       },
       existingQuiz?.id
     );
+    setSaving(false);
 
-    if (result) {
-      setSavedAsDraft(status === "draft");
-      setPublishedQuiz(result);
+    if (!res.ok) {
+      setErrorMsg(res.error);
       window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
     }
+
+    setSavedAsDraft(status === "draft");
+    setPublishedQuiz(res.data);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const resetStudio = () => {
@@ -273,13 +355,13 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
 
             <h1 className="mt-4 text-2xl font-extrabold tracking-tight text-slate-900">
               {savedAsDraft
-                ? "Saved to your drafts!"
-                : "Your quiz is live in the community!"}
+                ? "Saved as a Draft!"
+                : "Your Quiz is Published!"}
             </h1>
             <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-slate-600">
               {savedAsDraft
-                ? `"${publishedQuiz.title}" is tucked safely in your Account. You can keep editing and publish whenever you're ready.`
-                : `"${publishedQuiz.title}" is now ready for learners to explore, attempt, and get instant explanations.`}
+                ? `"${publishedQuiz.title}" is saved privately in your Dashboard. Only published quizzes can be attempted by participants.`
+                : `"${publishedQuiz.title}" is now live in Available Quizzes for participants to attempt and see instant backend-evaluated results.`}
             </p>
 
             <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
@@ -288,16 +370,24 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
                   href={`/quiz/${publishedQuiz.id}`}
                   className="inline-flex items-center gap-2 rounded-full bg-[#2B59FF] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(43,89,255,0.55)] hover:bg-[#2147D6]"
                 >
-                  <span>Open &amp; Try Quiz</span>
+                  <span>Attempt Quiz</span>
                   <ArrowRight className="h-4 w-4" />
                 </Link>
               )}
 
               <Link
-                href="/account"
+                href={`/quiz/${publishedQuiz.id}/analytics`}
                 className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <span>View in My Account</span>
+                <BarChart3 className="h-4 w-4" />
+                <span>Quiz Analytics</span>
+              </Link>
+
+              <Link
+                href="/dashboard"
+                className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <span>Open Dashboard</span>
               </Link>
 
               <button
@@ -324,14 +414,14 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
         <div>
           <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-blue-200/80 bg-blue-50/80 px-3 py-1 text-xs font-semibold text-[#2B59FF]">
             <Sparkles className="h-3.5 w-3.5" />
-            <span>Quiz Studio</span>
+            <span>Quiz Creator &amp; Question Manager</span>
           </div>
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-            {existingQuiz ? "Edit your quiz" : "Craft a new community quiz"}
+            {existingQuiz ? "Edit Quiz & Questions" : "Create a New Quiz"}
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Write clear multiple-choice questions, pick each right answer, and
-            share helpful study notes.
+            Configure your quiz details, manage multiple-choice questions, and
+            publish when ready for participants.
           </p>
         </div>
 
@@ -358,7 +448,7 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
             }`}
           >
             <Eye className="h-3.5 w-3.5" />
-            <span>Student Preview</span>
+            <span>Creator Preview</span>
           </button>
         </div>
       </div>
@@ -371,12 +461,15 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
 
       {!previewMode ? (
         <div className="space-y-6">
-          <section className="rounded-[26px] p-5 sm:p-7 qc-card">
+          <section
+            id="quiz-creator"
+            className="rounded-[26px] p-5 sm:p-7 qc-card"
+          >
             <h2 className="text-base font-bold text-slate-900">
-              1. Quiz Overview
+              1. Quiz Creator — Quiz Information
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Help learners spot your quiz in the Community Library.
+              Set the title, description, subject, and difficulty for your quiz.
             </p>
 
             <div className="mt-5 space-y-4">
@@ -401,7 +494,7 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
                   rows={2}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="What will students learn or practice in this quiz?"
+                  placeholder="What will participants learn or practice in this quiz?"
                   className="w-full resize-none rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-900 outline-none transition-all focus:border-[#2B59FF] focus:ring-3 focus:ring-[#2B59FF]/12"
                 />
               </div>
@@ -464,15 +557,17 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
             </div>
           </section>
 
-          <section className="space-y-4">
+          <section id="question-manager" className="space-y-4">
             <div className="flex items-center justify-between px-1">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  2. Multiple-Choice Questions ({questions.length})
+                  2. Question Manager — Multiple-Choice Questions (
+                  {questions.length})
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Click the circle next to any choice to mark it as the right
-                  answer.
+                  Add, edit, reorder, or delete MCQs. Click the letter badge to
+                  mark the correct answer (kept hidden on the backend until
+                  submission).
                 </p>
               </div>
             </div>
@@ -518,7 +613,7 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
                       type="button"
                       disabled={questions.length <= 1}
                       onClick={() => removeQuestion(qIndex)}
-                      title="Remove question"
+                      title="Delete question"
                       className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-35 cursor-pointer"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -532,7 +627,7 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
                   onChange={(e) =>
                     updateQuestion(qIndex, { prompt: e.target.value })
                   }
-                  placeholder="Write your question clearly..."
+                  placeholder="Write your multiple-choice question clearly..."
                   className="w-full resize-none rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-900 outline-none transition-all focus:border-[#2B59FF] focus:ring-3 focus:ring-[#2B59FF]/12"
                 />
 
@@ -616,7 +711,7 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
                     <span>
                       Helpful Study Note{" "}
                       <span className="font-normal text-slate-400">
-                        (optional — shown after submission)
+                        (optional — shown only after submission)
                       </span>
                     </span>
                   </label>
@@ -647,29 +742,37 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
             <div className="text-xs text-slate-500">
               {currentUser ? (
                 <span>
-                  Publishing as{" "}
+                  Authoring as{" "}
                   <strong className="text-slate-800">{currentUser.name}</strong>
                 </span>
               ) : (
-                <span>Sign in when ready to publish your quiz.</span>
+                <span>Sign in when ready to save or publish your quiz.</span>
               )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => handleSaveOrPublish("draft")}
-                className="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
                 Save as Draft
               </button>
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => handleSaveOrPublish("published")}
-                className="inline-flex items-center gap-2 rounded-full bg-[#2B59FF] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_-8px_rgba(43,89,255,0.55)] transition-all hover:bg-[#2147D6] cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-full bg-[#2B59FF] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_-8px_rgba(43,89,255,0.55)] transition-all hover:bg-[#2147D6] disabled:opacity-60 cursor-pointer"
               >
                 <Send className="h-4 w-4" />
-                <span>{existingQuiz ? "Save Changes" : "Publish Quiz"}</span>
+                <span>
+                  {saving
+                    ? "Saving..."
+                    : existingQuiz
+                      ? "Save & Publish"
+                      : "Publish Quiz"}
+                </span>
               </button>
             </div>
           </div>
@@ -687,7 +790,7 @@ function StudioForm({ existingQuiz }: { existingQuiz?: Quiz }) {
             </h2>
             <p className="mt-1.5 text-sm text-slate-600">
               {description.trim() ||
-                "Your quiz description will appear here for learners."}
+                "Your quiz description will appear here for participants."}
             </p>
             <p className="mt-3 text-xs font-semibold text-slate-500">
               {questions.length}{" "}

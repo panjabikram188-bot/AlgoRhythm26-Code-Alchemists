@@ -145,7 +145,7 @@ export default function HomePage() {
                 className="inline-flex items-center gap-2 rounded-full bg-[#2B59FF] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(43,89,255,0.55)] transition-all hover:bg-[#2147D6]"
               >
                 <Compass className="h-4 w-4" />
-                <span>Browse Quizzes</span>
+                <span>Available Quizzes</span>
               </a>
 
               <Link
@@ -167,10 +167,10 @@ export default function HomePage() {
                     Your Study Notebook
                   </span>
                   <Link
-                    href="/account"
+                    href="/dashboard"
                     className="inline-flex items-center gap-1 text-xs font-semibold text-[#2B59FF] hover:underline"
                   >
-                    <span>Open Account</span>
+                    <span>Open Dashboard</span>
                     <ArrowRight className="h-3 w-3" />
                   </Link>
                 </div>

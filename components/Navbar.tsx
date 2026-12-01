@@ -20,13 +20,16 @@ export function Navbar() {
   const { currentUser, openAuthModal } = useQuizCraft();
 
   const navItems = [
-    { href: "/", label: "Explore Quizzes", icon: Compass },
+    { href: "/", label: "Available Quizzes", icon: Compass },
+    { href: "/dashboard", label: "Dashboard", icon: UserCircle2 },
     { href: "/create", label: "Create Quiz", icon: PenLine },
-    { href: "/account", label: "My Account", icon: UserCircle2 },
   ];
 
   const isActive = (href: string) => {
     if (href === "/") return pathname === "/" || pathname.startsWith("/quiz");
+    if (href === "/dashboard") {
+      return pathname.startsWith("/dashboard") || pathname.startsWith("/account");
+    }
     return pathname.startsWith(href);
   };
 
@@ -77,7 +80,7 @@ export function Navbar() {
 
           {currentUser ? (
             <Link
-              href="/account"
+              href="/dashboard"
               className="group inline-flex items-center gap-2.5 rounded-full border border-slate-200/90 bg-white/85 py-1 pl-1.5 pr-3.5 shadow-xs transition-all hover:border-blue-200 hover:shadow-[0_6px_18px_-8px_rgba(43,89,255,0.28)]"
             >
               <span

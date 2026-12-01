@@ -14,13 +14,16 @@ export function Footer() {
         </div>
         <div className="flex items-center gap-5 text-xs font-medium text-slate-600">
           <Link href="/" className="hover:text-[#2B59FF] transition-colors">
-            Explore Library
+            Available Quizzes
+          </Link>
+          <Link href="/dashboard" className="hover:text-[#2B59FF] transition-colors">
+            Dashboard
           </Link>
           <Link href="/create" className="hover:text-[#2B59FF] transition-colors">
-            Create a Quiz
+            Create Quiz
           </Link>
-          <Link href="/account" className="hover:text-[#2B59FF] transition-colors">
-            My Account
+          <Link href="/login" className="hover:text-[#2B59FF] transition-colors">
+            Login / Register
           </Link>
         </div>
       </div>

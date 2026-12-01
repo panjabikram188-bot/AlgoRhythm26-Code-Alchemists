@@ -2,33 +2,23 @@
 
 import React, {
   createContext,
-  useContext,
   useCallback,
-  useSyncExternalStore,
+  useContext,
+  useEffect,
+  useState,
 } from "react";
 import {
-  AttemptAnswer,
+  DifficultyLevel,
+  EvaluatedAttemptResult,
+  LeaderboardEntry,
+  PublicQuiz,
   Quiz,
+  QuizAnalyticsData,
   QuizAttempt,
   QuizQuestion,
   SubjectCategory,
-  DifficultyLevel,
   UserProfile,
 } from "@/lib/types";
-import {
-  DEMO_USERS,
-  INITIAL_ATTEMPTS,
-  INITIAL_QUIZZES,
-} from "@/lib/seed-data";
-import { AVATAR_COLORS } from "@/lib/subjects";
-
-const STORAGE_KEYS = {
-  quizzes: "quizcraft_quizzes_v1",
-  users: "quizcraft_users_v1",
-  currentUserId: "quizcraft_current_user_v1",
-  attempts: "quizcraft_attempts_v1",
-  saved: "quizcraft_saved_v1",
-};
 
 export interface CreateQuizInput {
   title: string;
@@ -40,135 +30,24 @@ export interface CreateQuizInput {
   questions: QuizQuestion[];
 }
 
-interface RegisterInput {
+export interface RegisterInput {
   name: string;
   email: string;
+  password: string;
   role: string;
   bio: string;
   avatarColor?: string;
 }
 
-interface PersistedState {
-  quizzes: Quiz[];
-  registeredUsers: UserProfile[];
-  currentUserId: string | null;
-  attempts: QuizAttempt[];
-  savedQuizIds: string[];
-  isReady: boolean;
-}
-
-const SERVER_SNAPSHOT: PersistedState = {
-  quizzes: INITIAL_QUIZZES,
-  registeredUsers: DEMO_USERS,
-  currentUserId: DEMO_USERS[0].id,
-  attempts: INITIAL_ATTEMPTS,
-  savedQuizIds: ["quiz-everyday-logic"],
-  isReady: false,
-};
-
-let clientState: PersistedState | null = null;
-const listeners = new Set<() => void>();
-
-function readInitialClientState(): PersistedState {
-  if (clientState) return clientState;
-
-  let quizzes = INITIAL_QUIZZES;
-  let registeredUsers = DEMO_USERS;
-  let currentUserId: string | null = DEMO_USERS[0].id;
-  let attempts = INITIAL_ATTEMPTS;
-  let savedQuizIds = ["quiz-everyday-logic"];
-
-  try {
-    const storedQuizzes = window.localStorage.getItem(STORAGE_KEYS.quizzes);
-    if (storedQuizzes) {
-      const parsed = JSON.parse(storedQuizzes) as Quiz[];
-      if (Array.isArray(parsed) && parsed.length > 0) quizzes = parsed;
-    }
-
-    const storedUsers = window.localStorage.getItem(STORAGE_KEYS.users);
-    if (storedUsers) {
-      const parsed = JSON.parse(storedUsers) as UserProfile[];
-      if (Array.isArray(parsed) && parsed.length > 0) registeredUsers = parsed;
-    }
-
-    const storedUserId = window.localStorage.getItem(STORAGE_KEYS.currentUserId);
-    if (storedUserId !== null) {
-      currentUserId = storedUserId === "signed_out" ? null : storedUserId;
-    }
-
-    const storedAttempts = window.localStorage.getItem(STORAGE_KEYS.attempts);
-    if (storedAttempts) {
-      const parsed = JSON.parse(storedAttempts) as QuizAttempt[];
-      if (Array.isArray(parsed)) attempts = parsed;
-    }
-
-    const storedSaved = window.localStorage.getItem(STORAGE_KEYS.saved);
-    if (storedSaved) {
-      const parsed = JSON.parse(storedSaved) as string[];
-      if (Array.isArray(parsed)) savedQuizIds = parsed;
-    }
-  } catch {
-    // Fall back gracefully to initial community collection
-  }
-
-  clientState = {
-    quizzes,
-    registeredUsers,
-    currentUserId,
-    attempts,
-    savedQuizIds,
-    isReady: true,
-  };
-  return clientState;
-}
-
-function updateClientStore(updater: (prev: PersistedState) => PersistedState) {
-  const prev = readInitialClientState();
-  const next = updater(prev);
-  clientState = next;
-  try {
-    window.localStorage.setItem(STORAGE_KEYS.quizzes, JSON.stringify(next.quizzes));
-    window.localStorage.setItem(
-      STORAGE_KEYS.users,
-      JSON.stringify(next.registeredUsers)
-    );
-    window.localStorage.setItem(
-      STORAGE_KEYS.currentUserId,
-      next.currentUserId ?? "signed_out"
-    );
-    window.localStorage.setItem(
-      STORAGE_KEYS.attempts,
-      JSON.stringify(next.attempts)
-    );
-    window.localStorage.setItem(
-      STORAGE_KEYS.saved,
-      JSON.stringify(next.savedQuizIds)
-    );
-  } catch {
-    // Ignore storage quota errors
-  }
-  listeners.forEach((listener) => listener());
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function getClientSnapshot(): PersistedState {
-  return readInitialClientState();
-}
-
-function getServerSnapshot(): PersistedState {
-  return SERVER_SNAPSHOT;
-}
+type ApiResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: string; status?: number };
 
 interface QuizCraftContextValue {
-  quizzes: Quiz[];
+  quizzes: PublicQuiz[];
+  myQuizzes: Quiz[];
   currentUser: UserProfile | null;
-  registeredUsers: UserProfile[];
+  demoAccounts: UserProfile[];
   attempts: QuizAttempt[];
   savedQuizIds: string[];
   isReady: boolean;
@@ -176,43 +55,111 @@ interface QuizCraftContextValue {
   authModalReason: string | null;
   openAuthModal: (reason?: string) => void;
   closeAuthModal: () => void;
-  registerAccount: (input: RegisterInput) => UserProfile;
-  signInAccount: (email: string) => { ok: boolean; message?: string };
-  switchAccount: (userId: string) => void;
-  signOut: () => void;
+  refreshData: () => Promise<void>;
+  registerAccount: (input: RegisterInput) => Promise<ApiResult<UserProfile>>;
+  signInAccount: (
+    email: string,
+    password: string
+  ) => Promise<ApiResult<UserProfile>>;
+  switchDemoAccount: (userId: string) => Promise<ApiResult<UserProfile>>;
+  signOut: () => Promise<void>;
   updateProfile: (
     updates: Partial<Pick<UserProfile, "name" | "role" | "bio" | "avatarColor">>
-  ) => void;
-  saveQuiz: (input: CreateQuizInput, existingQuizId?: string) => Quiz | null;
-  deleteQuiz: (quizId: string) => void;
-  toggleQuizStatus: (quizId: string) => void;
+  ) => Promise<ApiResult<UserProfile>>;
+  saveQuiz: (
+    input: CreateQuizInput,
+    existingQuizId?: string
+  ) => Promise<ApiResult<Quiz>>;
+  fetchQuizForEdit: (quizId: string) => Promise<ApiResult<Quiz>>;
+  fetchPublicQuiz: (quizId: string) => Promise<ApiResult<PublicQuiz>>;
+  deleteQuiz: (quizId: string) => Promise<ApiResult<void>>;
+  toggleQuizStatus: (quiz: Quiz) => Promise<ApiResult<Quiz>>;
+  startQuizAttempt: (
+    quizId: string
+  ) => Promise<ApiResult<{ attempt: QuizAttempt; quiz: PublicQuiz }>>;
   submitQuizAttempt: (
-    quizId: string,
-    selectedIndices: (number | null)[],
-    timeSpentSeconds: number
-  ) => QuizAttempt | null;
-  toggleSaveQuiz: (quizId: string) => void;
+    attemptId: string,
+    answers: Array<{ questionId: string; selectedIndex: number | null }>
+  ) => Promise<ApiResult<EvaluatedAttemptResult>>;
+  fetchAttemptResult: (
+    attemptId: string
+  ) => Promise<ApiResult<EvaluatedAttemptResult>>;
+  fetchQuizLeaderboard: (
+    quizId: string
+  ) => Promise<ApiResult<LeaderboardEntry[]>>;
+  fetchQuizAnalytics: (
+    quizId: string
+  ) => Promise<ApiResult<QuizAnalyticsData>>;
+  toggleSaveQuiz: (quizId: string) => Promise<void>;
 }
 
 const QuizCraftContext = createContext<QuizCraftContextValue | undefined>(
   undefined
 );
 
+async function parseJsonSafe<T>(res: Response): Promise<T & { error?: string }> {
+  try {
+    return (await res.json()) as T & { error?: string };
+  } catch {
+    return {} as T & { error?: string };
+  }
+}
+
 export function QuizCraftProvider({ children }: { children: React.ReactNode }) {
-  const store = useSyncExternalStore(
-    subscribe,
-    getClientSnapshot,
-    getServerSnapshot
-  );
+  const [quizzes, setQuizzes] = useState<PublicQuiz[]>([]);
+  const [myQuizzes, setMyQuizzes] = useState<Quiz[]>([]);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [demoAccounts, setDemoAccounts] = useState<UserProfile[]>([]);
+  const [attempts, setAttempts] = useState<QuizAttempt[]>([]);
+  const [savedQuizIds, setSavedQuizIds] = useState<string[]>([]);
+  const [isReady, setIsReady] = useState(false);
 
-  const [authModalOpen, setAuthModalOpen] = React.useState(false);
-  const [authModalReason, setAuthModalReason] = React.useState<string | null>(
-    null
-  );
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalReason, setAuthModalReason] = useState<string | null>(null);
 
-  const currentUser =
-    store.registeredUsers.find((user) => user.id === store.currentUserId) ??
-    null;
+  const refreshData = useCallback(async () => {
+    try {
+      const [meRes, pubRes] = await Promise.all([
+        fetch("/api/auth/me", { cache: "no-store" }),
+        fetch("/api/quizzes", { cache: "no-store" }),
+      ]);
+
+      const meData = await parseJsonSafe<{
+        user: UserProfile | null;
+        savedQuizIds: string[];
+        demoAccounts: UserProfile[];
+      }>(meRes);
+
+      const pubData = await parseJsonSafe<{ quizzes: PublicQuiz[] }>(pubRes);
+
+      setCurrentUser(meData.user ?? null);
+      setSavedQuizIds(meData.savedQuizIds ?? []);
+      setDemoAccounts(meData.demoAccounts ?? []);
+      setQuizzes(pubData.quizzes ?? []);
+
+      if (meData.user) {
+        const [mineRes, attRes] = await Promise.all([
+          fetch("/api/quizzes?scope=mine", { cache: "no-store" }),
+          fetch("/api/attempts", { cache: "no-store" }),
+        ]);
+        const mineData = await parseJsonSafe<{ quizzes: Quiz[] }>(mineRes);
+        const attData = await parseJsonSafe<{ attempts: QuizAttempt[] }>(
+          attRes
+        );
+        setMyQuizzes(mineData.quizzes ?? []);
+        setAttempts(attData.attempts ?? []);
+      } else {
+        setMyQuizzes([]);
+        setAttempts([]);
+      }
+    } finally {
+      setIsReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshData();
+  }, [refreshData]);
 
   const openAuthModal = useCallback((reason?: string) => {
     setAuthModalReason(reason ?? null);
@@ -224,262 +171,362 @@ export function QuizCraftProvider({ children }: { children: React.ReactNode }) {
     setAuthModalReason(null);
   }, []);
 
-  const registerAccount = useCallback((input: RegisterInput): UserProfile => {
-    const newUser: UserProfile = {
-      id: `user-${Date.now()}`,
-      name: input.name.trim(),
-      email: input.email.trim().toLowerCase(),
-      role: input.role.trim() || "Curious Learner",
-      bio:
-        input.bio.trim() ||
-        "Enjoying community quizzes and sharing study sets.",
-      avatarColor:
-        input.avatarColor ||
-        AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
-      joinedAt: new Date().toISOString().slice(0, 10),
-    };
-
-    updateClientStore((prev) => ({
-      ...prev,
-      registeredUsers: [newUser, ...prev.registeredUsers],
-      currentUserId: newUser.id,
-    }));
-    setAuthModalOpen(false);
-    setAuthModalReason(null);
-    return newUser;
-  }, []);
-
-  const signInAccount = useCallback(
-    (email: string): { ok: boolean; message?: string } => {
-      const normalized = email.trim().toLowerCase();
-      const found = store.registeredUsers.find(
-        (u) => u.email.toLowerCase() === normalized
-      );
-      if (!found) {
+  const registerAccount = useCallback(
+    async (input: RegisterInput): Promise<ApiResult<UserProfile>> => {
+      const res = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      const data = await parseJsonSafe<{ user: UserProfile }>(res);
+      if (!res.ok || !data.user) {
         return {
           ok: false,
-          message:
-            "We couldn't find an account with that email yet. Try creating a new account right beside this tab!",
+          error: data.error ?? "Unable to create account.",
+          status: res.status,
         };
       }
-      updateClientStore((prev) => ({
-        ...prev,
-        currentUserId: found.id,
-      }));
+      await refreshData();
       setAuthModalOpen(false);
       setAuthModalReason(null);
-      return { ok: true };
+      return { ok: true, data: data.user };
     },
-    [store.registeredUsers]
+    [refreshData]
   );
 
-  const switchAccount = useCallback((userId: string) => {
-    updateClientStore((prev) => ({
-      ...prev,
-      currentUserId: userId,
-    }));
-    setAuthModalOpen(false);
-    setAuthModalReason(null);
-  }, []);
+  const signInAccount = useCallback(
+    async (
+      email: string,
+      password: string
+    ): Promise<ApiResult<UserProfile>> => {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await parseJsonSafe<{ user: UserProfile }>(res);
+      if (!res.ok || !data.user) {
+        return {
+          ok: false,
+          error: data.error ?? "Invalid credentials.",
+          status: res.status,
+        };
+      }
+      await refreshData();
+      setAuthModalOpen(false);
+      setAuthModalReason(null);
+      return { ok: true, data: data.user };
+    },
+    [refreshData]
+  );
 
-  const signOut = useCallback(() => {
-    updateClientStore((prev) => ({
-      ...prev,
-      currentUserId: null,
-    }));
-  }, []);
+  const switchDemoAccount = useCallback(
+    async (userId: string): Promise<ApiResult<UserProfile>> => {
+      const res = await fetch("/api/auth/demo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId }),
+      });
+      const data = await parseJsonSafe<{ user: UserProfile }>(res);
+      if (!res.ok || !data.user) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to switch account.",
+          status: res.status,
+        };
+      }
+      await refreshData();
+      setAuthModalOpen(false);
+      setAuthModalReason(null);
+      return { ok: true, data: data.user };
+    },
+    [refreshData]
+  );
+
+  const signOut = useCallback(async () => {
+    await fetch("/api/auth/logout", { method: "POST" });
+    await refreshData();
+  }, [refreshData]);
 
   const updateProfile = useCallback(
-    (
+    async (
       updates: Partial<
         Pick<UserProfile, "name" | "role" | "bio" | "avatarColor">
       >
-    ) => {
-      if (!store.currentUserId) return;
-      const targetId = store.currentUserId;
-      updateClientStore((prev) => ({
-        ...prev,
-        registeredUsers: prev.registeredUsers.map((user) =>
-          user.id === targetId ? { ...user, ...updates } : user
-        ),
-        quizzes: prev.quizzes.map((quiz) =>
-          quiz.creator.id === targetId
-            ? {
-                ...quiz,
-                creator: {
-                  ...quiz.creator,
-                  name: updates.name ?? quiz.creator.name,
-                  role: updates.role ?? quiz.creator.role,
-                  avatarColor:
-                    updates.avatarColor ?? quiz.creator.avatarColor,
-                },
-              }
-            : quiz
-        ),
-      }));
+    ): Promise<ApiResult<UserProfile>> => {
+      const res = await fetch("/api/auth/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(updates),
+      });
+      const data = await parseJsonSafe<{ user: UserProfile }>(res);
+      if (!res.ok || !data.user) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to update profile.",
+          status: res.status,
+        };
+      }
+      await refreshData();
+      return { ok: true, data: data.user };
     },
-    [store.currentUserId]
+    [refreshData]
   );
 
   const saveQuiz = useCallback(
-    (input: CreateQuizInput, existingQuizId?: string): Quiz | null => {
-      if (!currentUser) return null;
+    async (
+      input: CreateQuizInput,
+      existingQuizId?: string
+    ): Promise<ApiResult<Quiz>> => {
+      const url = existingQuizId
+        ? `/api/quizzes/${existingQuizId}`
+        : "/api/quizzes";
+      const method = existingQuizId ? "PATCH" : "POST";
 
-      if (existingQuizId) {
-        let updatedQuiz: Quiz | null = null;
-        updateClientStore((prev) => ({
-          ...prev,
-          quizzes: prev.quizzes.map((q) => {
-            if (q.id !== existingQuizId) return q;
-            updatedQuiz = { ...q, ...input };
-            return updatedQuiz;
-          }),
-        }));
-        return updatedQuiz;
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      const data = await parseJsonSafe<{ quiz: Quiz }>(res);
+      if (!res.ok || !data.quiz) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to save quiz.",
+          status: res.status,
+        };
       }
-
-      const newQuiz: Quiz = {
-        id: `quiz-${Date.now()}`,
-        title: input.title.trim(),
-        description: input.description.trim(),
-        subject: input.subject,
-        difficulty: input.difficulty,
-        estimatedMinutes: input.estimatedMinutes,
-        status: input.status,
-        questions: input.questions,
-        creator: {
-          id: currentUser.id,
-          name: currentUser.name,
-          role: currentUser.role,
-          avatarColor: currentUser.avatarColor,
-        },
-        createdAt: new Date().toISOString().slice(0, 10),
-        attemptsCount: 0,
-        averageScore: 0,
-      };
-
-      updateClientStore((prev) => ({
-        ...prev,
-        quizzes: [newQuiz, ...prev.quizzes],
-      }));
-      return newQuiz;
+      await refreshData();
+      return { ok: true, data: data.quiz };
     },
-    [currentUser]
+    [refreshData]
   );
 
-  const deleteQuiz = useCallback((quizId: string) => {
-    updateClientStore((prev) => ({
-      ...prev,
-      quizzes: prev.quizzes.filter((q) => q.id !== quizId),
-      savedQuizIds: prev.savedQuizIds.filter((id) => id !== quizId),
-    }));
-  }, []);
+  const fetchQuizForEdit = useCallback(
+    async (quizId: string): Promise<ApiResult<Quiz>> => {
+      const res = await fetch(`/api/quizzes/${quizId}?mode=edit`, {
+        cache: "no-store",
+      });
+      const data = await parseJsonSafe<{ quiz: Quiz }>(res);
+      if (!res.ok || !data.quiz) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to load quiz for editing.",
+          status: res.status,
+        };
+      }
+      return { ok: true, data: data.quiz };
+    },
+    []
+  );
 
-  const toggleQuizStatus = useCallback((quizId: string) => {
-    updateClientStore((prev) => ({
-      ...prev,
-      quizzes: prev.quizzes.map((q) =>
-        q.id === quizId
-          ? { ...q, status: q.status === "published" ? "draft" : "published" }
-          : q
-      ),
-    }));
-  }, []);
+  const fetchPublicQuiz = useCallback(
+    async (quizId: string): Promise<ApiResult<PublicQuiz>> => {
+      const res = await fetch(`/api/quizzes/${quizId}`, { cache: "no-store" });
+      const data = await parseJsonSafe<{ quiz: PublicQuiz }>(res);
+      if (!res.ok || !data.quiz) {
+        return {
+          ok: false,
+          error: data.error ?? "Quiz unavailable.",
+          status: res.status,
+        };
+      }
+      return { ok: true, data: data.quiz };
+    },
+    []
+  );
+
+  const deleteQuiz = useCallback(
+    async (quizId: string): Promise<ApiResult<void>> => {
+      const res = await fetch(`/api/quizzes/${quizId}`, { method: "DELETE" });
+      const data = await parseJsonSafe<Record<string, never>>(res);
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to delete quiz.",
+          status: res.status,
+        };
+      }
+      await refreshData();
+      return { ok: true, data: undefined };
+    },
+    [refreshData]
+  );
+
+  const toggleQuizStatus = useCallback(
+    async (quiz: Quiz): Promise<ApiResult<Quiz>> => {
+      const nextStatus = quiz.status === "published" ? "draft" : "published";
+      const res = await fetch(`/api/quizzes/${quiz.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = await parseJsonSafe<{ quiz: Quiz }>(res);
+      if (!res.ok || !data.quiz) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to update quiz status.",
+          status: res.status,
+        };
+      }
+      await refreshData();
+      return { ok: true, data: data.quiz };
+    },
+    [refreshData]
+  );
+
+  const startQuizAttempt = useCallback(
+    async (
+      quizId: string
+    ): Promise<ApiResult<{ attempt: QuizAttempt; quiz: PublicQuiz }>> => {
+      const res = await fetch(`/api/quizzes/${quizId}/attempts`, {
+        method: "POST",
+      });
+      const data = await parseJsonSafe<{
+        attempt: QuizAttempt;
+        quiz: PublicQuiz;
+      }>(res);
+      if (!res.ok || !data.attempt || !data.quiz) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to start quiz attempt.",
+          status: res.status,
+        };
+      }
+      return { ok: true, data: { attempt: data.attempt, quiz: data.quiz } };
+    },
+    []
+  );
 
   const submitQuizAttempt = useCallback(
-    (
-      quizId: string,
-      selectedIndices: (number | null)[],
-      timeSpentSeconds: number
-    ): QuizAttempt | null => {
-      const targetQuiz = store.quizzes.find((q) => q.id === quizId);
-      if (!targetQuiz) return null;
-
-      const answers: AttemptAnswer[] = targetQuiz.questions.map(
-        (question, index) => {
-          const picked = selectedIndices[index] ?? null;
-          return {
-            questionId: question.id,
-            selectedIndex: picked,
-            isCorrect: picked !== null && picked === question.correctIndex,
-          };
-        }
-      );
-
-      const correctCount = answers.filter((a) => a.isCorrect).length;
-      const totalQuestions = targetQuiz.questions.length;
-      const scorePercent =
-        totalQuestions > 0
-          ? Math.round((correctCount / totalQuestions) * 100)
-          : 0;
-
-      const attempt: QuizAttempt = {
-        id: `attempt-${Date.now()}`,
-        quizId: targetQuiz.id,
-        quizTitle: targetQuiz.title,
-        subject: targetQuiz.subject,
-        userId: currentUser?.id ?? "guest",
-        scorePercent,
-        correctCount,
-        totalQuestions,
-        timeSpentSeconds: Math.max(1, timeSpentSeconds),
-        completedAt: new Date().toISOString(),
-        answers,
-      };
-
-      updateClientStore((prev) => ({
-        ...prev,
-        attempts: [attempt, ...prev.attempts],
-        quizzes: prev.quizzes.map((q) => {
-          if (q.id !== quizId) return q;
-          const nextAttempts = q.attemptsCount + 1;
-          const nextAvg = Math.round(
-            (q.averageScore * q.attemptsCount + scorePercent) / nextAttempts
-          );
-          return {
-            ...q,
-            attemptsCount: nextAttempts,
-            averageScore: nextAvg,
-          };
-        }),
-      }));
-
-      return attempt;
+    async (
+      attemptId: string,
+      answers: Array<{ questionId: string; selectedIndex: number | null }>
+    ): Promise<ApiResult<EvaluatedAttemptResult>> => {
+      const res = await fetch(`/api/attempts/${attemptId}/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answers }),
+      });
+      const data = await parseJsonSafe<EvaluatedAttemptResult>(res);
+      if (!res.ok || !data.attempt || !data.quiz) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to submit attempt.",
+          status: res.status,
+        };
+      }
+      await refreshData();
+      return { ok: true, data };
     },
-    [store.quizzes, currentUser]
+    [refreshData]
   );
 
-  const toggleSaveQuiz = useCallback((quizId: string) => {
-    updateClientStore((prev) => ({
-      ...prev,
-      savedQuizIds: prev.savedQuizIds.includes(quizId)
-        ? prev.savedQuizIds.filter((id) => id !== quizId)
-        : [...prev.savedQuizIds, quizId],
-    }));
-  }, []);
+  const fetchAttemptResult = useCallback(
+    async (attemptId: string): Promise<ApiResult<EvaluatedAttemptResult>> => {
+      const res = await fetch(`/api/attempts/${attemptId}`, {
+        cache: "no-store",
+      });
+      const data = await parseJsonSafe<EvaluatedAttemptResult>(res);
+      if (!res.ok || !data.attempt || !data.quiz) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to load attempt results.",
+          status: res.status,
+        };
+      }
+      return { ok: true, data };
+    },
+    []
+  );
+
+  const fetchQuizLeaderboard = useCallback(
+    async (quizId: string): Promise<ApiResult<LeaderboardEntry[]>> => {
+      const res = await fetch(`/api/quizzes/${quizId}/leaderboard`, {
+        cache: "no-store",
+      });
+      const data = await parseJsonSafe<{ leaderboard: LeaderboardEntry[] }>(
+        res
+      );
+      if (!res.ok || !data.leaderboard) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to load leaderboard.",
+          status: res.status,
+        };
+      }
+      return { ok: true, data: data.leaderboard };
+    },
+    []
+  );
+
+  const fetchQuizAnalytics = useCallback(
+    async (quizId: string): Promise<ApiResult<QuizAnalyticsData>> => {
+      const res = await fetch(`/api/quizzes/${quizId}/analytics`, {
+        cache: "no-store",
+      });
+      const data = await parseJsonSafe<QuizAnalyticsData>(res);
+      if (!res.ok || !data.quiz) {
+        return {
+          ok: false,
+          error: data.error ?? "Unable to load quiz analytics.",
+          status: res.status,
+        };
+      }
+      return { ok: true, data };
+    },
+    []
+  );
+
+  const toggleSaveQuiz = useCallback(
+    async (quizId: string) => {
+      if (!currentUser) {
+        openAuthModal("Sign in to bookmark quizzes to your dashboard.");
+        return;
+      }
+      const res = await fetch("/api/saved", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ quizId }),
+      });
+      const data = await parseJsonSafe<{ savedQuizIds: string[] }>(res);
+      if (res.ok && Array.isArray(data.savedQuizIds)) {
+        setSavedQuizIds(data.savedQuizIds);
+      }
+    },
+    [currentUser, openAuthModal]
+  );
 
   return (
     <QuizCraftContext.Provider
       value={{
-        quizzes: store.quizzes,
+        quizzes,
+        myQuizzes,
         currentUser,
-        registeredUsers: store.registeredUsers,
-        attempts: store.attempts,
-        savedQuizIds: store.savedQuizIds,
-        isReady: store.isReady,
+        demoAccounts,
+        attempts,
+        savedQuizIds,
+        isReady,
         authModalOpen,
         authModalReason,
         openAuthModal,
         closeAuthModal,
+        refreshData,
         registerAccount,
         signInAccount,
-        switchAccount,
+        switchDemoAccount,
         signOut,
         updateProfile,
         saveQuiz,
+        fetchQuizForEdit,
+        fetchPublicQuiz,
         deleteQuiz,
         toggleQuizStatus,
+        startQuizAttempt,
         submitQuizAttempt,
+        fetchAttemptResult,
+        fetchQuizLeaderboard,
+        fetchQuizAnalytics,
         toggleSaveQuiz,
       }}
     >

@@ -9,13 +9,13 @@ import {
   Users,
   Award,
 } from "lucide-react";
-import { Quiz } from "@/lib/types";
+import { PublicQuiz, Quiz } from "@/lib/types";
 import { DIFFICULTY_STYLES, SUBJECT_STYLES } from "@/lib/subjects";
 import { useQuizCraft } from "@/context/QuizCraftContext";
 import { getInitials } from "./Navbar";
 
 interface QuizCardProps {
-  quiz: Quiz;
+  quiz: PublicQuiz | Quiz;
   bestScore?: number | null;
 }
 
